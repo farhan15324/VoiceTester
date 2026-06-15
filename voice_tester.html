@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Voice-to-Text Accuracy Tester</title>
+    <style>
+        body { font-family: sans-serif; max-width: 800px; margin: 40px auto; padding: 20px; line-height: 1.6; }
+        #warning { background: #ffebee; color: #c62828; padding: 15px; border-radius: 5px; margin-bottom: 20px; display: none; font-weight: bold; }
+        .controls { display: flex; gap: 10px; margin-bottom: 20px; }
+        button { padding: 10px 20px; font-size: 16px; cursor: pointer; border: none; border-radius: 5px; color: white; background: #2196F3; transition: background 0.3s; }
+        button:hover { background: #1976D2; }
+        button#micBtn.recording { background: #f44336; animation: pulse 1.5s infinite; }
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.7; } 100% { opacity: 1; } }
+        #volumeContainer { width: 100%; height: 20px; background: #e0e0e0; border-radius: 10px; overflow: hidden; margin-bottom: 20px; }
+        #volumeBar { width: 0%; height: 100%; background: #4CAF50; transition: width 0.1s; }
+        #transcriptBox { min-height: 150px; border: 1px solid #ccc; padding: 15px; border-radius: 5px; margin-bottom: 20px; background: #f9f9f9; font-size: 18px; }
+        .interim { color: #9e9e9e; }
+        .final { color: #000000; }
+        .stats { background: #e3f2fd; padding: 15px; border-radius: 5px; margin-bottom: 20px; }
+        .garbled { color: #d32f2f; font-weight: bold; }
+        #testSection { background: #fff3e0; padding: 15px; border-radius: 5px; display: none; margin-bottom: 20px; border: 1px solid #ffe0b2; }
+        .score { font-size: 24px; font-weight: bold; color: #ff9800; }
+    </style>
+</head>
+<body>
+
+    <h1>Voice-to-Text Accuracy Tester</h1>
+    <div id="warning">Warning: This application requires Google Chrome to function properly. Please open it in Chrome.</div>
+
+    <div class="controls">
+        <button id="micBtn">Start Microphone</button>
+        <button id="testBtn">Test Sentence</button>
+    </div>
+
+    <!-- Live Volume Bar -->
+    <div id="volumeContainer">
+        <div id="volumeBar"></div>
+    </div>
+
+    <!-- Target Sentence for Testing -->
+    <div id="testSection">
+        <p><strong>Please read out loud:</strong> <span id="targetSentence"></span></p>
+        <p><strong>Accuracy Score:</strong> <span id="matchScore" class="score">0%</span></p>
+    </div>
+
+    <!-- Live Transcript -->
+    <div id="transcriptBox"></div>
+
+    <!-- Accuracy Stats -->
+    <div id="statsBox" class="stats">
+        <strong>Words:</strong> <span id="wordCount">0</span> | 
+        <strong>Characters:</strong> <span id="charCount">0</span>
+        <div id="garbledWarning" class="garbled"></div>
+    </div>
+
+    <script>
+        // Restrict to Chrome/Edge (Chromium based browsers with webkitSpeechRecognition)
+        const isChrome = /Chrome/.test(navigator.userAgent) && /Google Inc/.test(navigator.vendor);
+        const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+        if (!isChrome || !SpeechRecognition) {
+            document.getElementById('warning').style.display = 'block';
+            document.getElementById('micBtn').disabled = true;
+            document.getElementById('testBtn').disabled = true;
+        }
+
+        let recognition, audioContext, analyser, microphone, scriptProcessor;
+        let isRecording = false;
+        let currentTargetSentence = "";
+
+        const testSentences = [
+            "The quick brown fox jumps over the lazy dog.",
+            "A journey of a thousand miles begins with a single step.",
+            "To be or not to be that is the question.",
+            "All that glitters is not gold.",
+            "She sells seashells by the seashore."
+        ];
+
+        // Initialize SpeechRecognition
+        if (SpeechRecognition) {
+            recognition = new SpeechRecognition();
+            recognition.continuous = false; // Stop after a single phrase
+            recognition.interimResults = true; // Show live results
+            recognition.lang = 'en-IN'; // Indian English accent
+
+            recognition.onresult = handleSpeechResult;
+            recognition.onend = () => {
+                if (isRecording) {
+                    stopRecording(); // Reset UI if it ends naturally
+                }
+            };
+        }
+
+        document.getElementById('micBtn').addEventListener('click', () => {
+            if (isRecording) stopRecording();
+            else startRecording();
+        });
+
+        document.getElementById('testBtn').addEventListener('click', () => {
+            currentTargetSentence = testSentences[Math.floor(Math.random() * testSentences.length)];
+            document.getElementById('targetSentence').textContent = currentTargetSentence;
+            document.getElementById('testSection').style.display = 'block';
+            document.getElementById('matchScore').textContent = '0%';
+            
+            if (!isRecording) startRecording();
+        });
+
+        async function startRecording() {
+            try {
+                // Initialize AudioContext for noise/volume handling
+                const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                analyser = audioContext.createAnalyser();
+                microphone = audioContext.createMediaStreamSource(stream);
+                scriptProcessor = audioContext.createScriptProcessor(2048, 1, 1);
+
+                analyser.smoothingTimeConstant = 0.8;
+                analyser.fftSize = 1024;
+
+                microphone.connect(analyser);
+                analyser.connect(scriptProcessor);
+                scriptProcessor.connect(audioContext.destination);
+
+                scriptProcessor.onaudioprocess = () => {
+                    const array = new Uint8Array(analyser.frequencyBinCount);
+                    analyser.getByteFrequencyData(array);
+                    let values = 0;
+                    for (let i = 0; i < array.length; i++) {
+                        values += array[i];
+                    }
+                    const average = values / array.length;
+                    document.getElementById('volumeBar').style.width = Math.min(100, average * 2) + '%';
+                };
+
+                recognition.start();
+                isRecording = true;
+                
+                const micBtn = document.getElementById('micBtn');
+                micBtn.textContent = 'Stop Microphone';
+                micBtn.classList.add('recording');
+                
+                document.getElementById('transcriptBox').innerHTML = '';
+                resetStats();
+                
+            } catch (err) {
+                console.error("Microphone access denied or error:", err);
+                alert("Please allow microphone access.");
+            }
+        }
+
+        function stopRecording() {
+            if (recognition) recognition.stop();
+            isRecording = false;
+
+            const micBtn = document.getElementById('micBtn');
+            micBtn.textContent = 'Start Microphone';
+            micBtn.classList.remove('recording');
+
+            // Cleanup audio nodes
+            if (audioContext && audioContext.state !== 'closed') {
+                scriptProcessor.disconnect();
+                analyser.disconnect();
+                microphone.disconnect();
+                audioContext.close();
+            }
+            document.getElementById('volumeBar').style.width = '0%';
+        }
+
+        function handleSpeechResult(event) {
+            let interimTranscript = '';
+            let finalTranscript = '';
+
+            for (let i = event.resultIndex; i < event.results.length; ++i) {
+                if (event.results[i].isFinal) {
+                    finalTranscript += event.results[i][0].transcript;
+                } else {
+                    interimTranscript += event.results[i][0].transcript;
+                }
+            }
+
+            // Show interim results in grey, final in black
+            document.getElementById('transcriptBox').innerHTML = 
+                '<span class="final">' + finalTranscript + '</span>' +
+                '<span class="interim">' + interimTranscript + '</span>';
+
+            if (finalTranscript) {
+                updateStats(finalTranscript);
+                if (currentTargetSentence) {
+                    calculateAccuracy(finalTranscript, currentTargetSentence);
+                }
+            }
+        }
+
+        function updateStats(text) {
+            const words = text.trim().split(/\s+/).filter(w => w.length > 0);
+            document.getElementById('wordCount').textContent = words.length;
+            document.getElementById('charCount').textContent = text.length;
+
+            // Flag words under 2 chars (excluding common words like 'a', 'I') as potentially garbled
+            const garbled = words.filter(w => {
+                const clean = w.replace(/[^a-zA-Z]/g, '').toLowerCase();
+                return clean.length === 1 && clean !== 'a' && clean !== 'i';
+            });
+
+            const warningEl = document.getElementById('garbledWarning');
+            if (garbled.length > 0) {
+                warningEl.textContent = `Warning: Potentially garbled words detected: ${garbled.join(', ')}`;
+            } else {
+                warningEl.textContent = '';
+            }
+        }
+
+        function calculateAccuracy(spoken, target) {
+            // Basic word match percentage
+            const spokenWords = spoken.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/).filter(w => w.length > 0);
+            const targetWords = target.toLowerCase().replace(/[^\w\s]/g, '').split(/\s+/).filter(w => w.length > 0);
+            
+            let matchCount = 0;
+            const targetWordsCopy = [...targetWords];
+
+            spokenWords.forEach(word => {
+                const index = targetWordsCopy.indexOf(word);
+                if (index !== -1) {
+                    matchCount++;
+                    targetWordsCopy.splice(index, 1); // Prevent double counting
+                }
+            });
+
+            const score = targetWords.length > 0 ? Math.round((matchCount / targetWords.length) * 100) : 0;
+            document.getElementById('matchScore').textContent = Math.min(100, score) + '%';
+        }
+
+        function resetStats() {
+            document.getElementById('wordCount').textContent = '0';
+            document.getElementById('charCount').textContent = '0';
+            document.getElementById('garbledWarning').textContent = '';
+        }
+    </script>
+</body>
+</html>
